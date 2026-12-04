@@ -15,8 +15,14 @@ HOSTAPD_CONF_PATH = "/tmp/hostapd.conf"
 class NetworkDriver:
     def __init__(self):
         self.hotspot_active: bool = False
+        self.active_lan_iface: Optional[str] = None
+        self.active_wan_iface: Optional[str] = None
         self.mock_allowed_ips: set[str] = set()
         self.last_command_logs: List[Dict[str, Any]] = []
+
+    @staticmethod
+    def _uses_hostapd(mode: str) -> bool:
+        return mode in ("Mode A", "Mode D")
 
     def _log_cmd(self, cmd: str, mock: bool, rc: int = 0, out: str = ""):
         entry = {
@@ -66,6 +72,79 @@ class NetworkDriver:
             if std not in ifaces:
                 ifaces.append(std)
         return ifaces
+
+    def describe_interface(self, iface: str) -> str:
+        if not iface:
+            return ""
+        sys_path = Path("/sys/class/net") / iface
+        if not sys_path.exists():
+            if iface.startswith("wlx"):
+                return f"{iface} — USB Wi-Fi (not connected)"
+            if iface.startswith("wlp") or iface.startswith("wlan"):
+                return f"{iface} — Wi-Fi (not detected)"
+            if iface.startswith("enx"):
+                return f"{iface} — USB Ethernet (not connected)"
+            if iface.startswith(("enp", "eth")):
+                return f"{iface} — Ethernet (not detected)"
+            return iface
+
+        is_wifi = (sys_path / "wireless").exists() or iface.startswith(("wl", "wlan"))
+        kind = "Wi-Fi" if is_wifi else "Ethernet"
+        bus = ""
+        vendor = ""
+        model = ""
+
+        try:
+            res = subprocess.run(
+                ["udevadm", "info", "-q", "property", "-p", str(sys_path)],
+                capture_output=True,
+                text=True,
+                timeout=2,
+            )
+            if res.returncode == 0:
+                for line in res.stdout.splitlines():
+                    if "=" not in line:
+                        continue
+                    k, v = line.split("=", 1)
+                    if k == "ID_BUS":
+                        bus = v.strip().lower()
+                    elif k == "ID_VENDOR_FROM_DATABASE":
+                        vendor = v.strip()
+                    elif k == "ID_MODEL_FROM_DATABASE":
+                        model = v.strip()
+        except Exception:
+            pass
+
+        if bus == "usb" or iface.startswith(("wlx", "enx")):
+            location = "USB"
+        elif bus == "pci" or iface.startswith(("wlp", "enp")):
+            location = "Built-in"
+        else:
+            location = ""
+
+        # Shorten noisy vendor/model strings for dropdown readability
+        for suffix in (", Inc.", ", Inc", " Inc.", " Corporation", " Corp.", " Co., Ltd.", " Ltd."):
+            if vendor.endswith(suffix):
+                vendor = vendor[: -len(suffix)].strip()
+        if "[" in model and len(model) > 36:
+            model = model.split("[", 1)[0].strip()
+        for noise in (" Wireless Adapter", " Network Adapter"):
+            if model.endswith(noise):
+                model = model[: -len(noise)].strip()
+
+        hw = f"{vendor} {model}".strip() if vendor and model and not model.lower().startswith(vendor.lower()) else (model or vendor)
+        role = f"{location} {kind}".strip()
+        if hw:
+            return f"{iface} — {role} ({hw})"
+        return f"{iface} — {role}"
+
+    def detect_interface_labels(self, interfaces: Optional[List[str]] = None) -> Dict[str, str]:
+        ifaces = interfaces if interfaces is not None else self.detect_interfaces()
+        labels: Dict[str, str] = {}
+        for iface in ifaces:
+            if iface and iface not in labels:
+                labels[iface] = self.describe_interface(iface)
+        return labels
 
     def generate_dnsmasq_conf(self, settings: Dict[str, Any]) -> str:
         lan_iface = settings.get("lan_iface", "wlp82s0")
@@ -125,9 +204,21 @@ rsn_pairwise=CCMP
         lan_iface = settings.get("lan_iface", "wlp82s0")
         gw_ip = settings.get("gateway_ip", "192.168.4.1")
 
+        if wan_iface == lan_iface:
+            msg = f"Refusing to start hotspot: WAN and LAN cannot be the same interface ({lan_iface})."
+            logger.error(msg)
+            self._log_cmd(msg, mock=mock, rc=1, out=msg)
+            return self.get_service_status(settings)
+
+        # If switching LAN interface while active, restore the previous one first
+        if self.active_lan_iface and self.active_lan_iface != lan_iface:
+            self.stop_hotspot(settings)
+
+        uses_ap = self._uses_hostapd(mode)
+
         # 1. Generate configs
         self.generate_dnsmasq_conf(settings)
-        if mode == "Mode A":
+        if uses_ap:
             self.generate_hostapd_conf(settings)
 
         # 2. Stop existing instances cleanly
@@ -136,7 +227,7 @@ rsn_pairwise=CCMP
 
         # 3. Hand off LAN interface from Ubuntu NetworkManager so it doesn't wipe 192.168.4.1 or fight hostapd
         self._run(["/usr/bin/nmcli", "dev", "set", lan_iface, "managed", "no"], mock=mock)
-        if mode == "Mode A":
+        if uses_ap:
             self._run(["/usr/sbin/rfkill", "unblock", "wifi"], mock=mock)
 
         # 4. Configure LAN interface IP
@@ -147,8 +238,8 @@ rsn_pairwise=CCMP
         # 5. Enable IPv4 forwarding
         self._run(["sudo", "/sbin/sysctl", "-w", "net.ipv4.ip_forward=1"], mock=mock)
 
-        # 6. Start hostapd ONLY in Mode A
-        if mode == "Mode A":
+        # 6. Start hostapd ONLY in AP modes (Mode A / Mode D)
+        if uses_ap:
             self._run(["sudo", "/usr/sbin/hostapd", "-B", HOSTAPD_CONF_PATH], mock=mock)
             if not mock:
                 time.sleep(0.5)
@@ -164,13 +255,15 @@ rsn_pairwise=CCMP
         # 9. Configure bandwidth limiting if enabled
         self.apply_bandwidth_limit(settings)
 
+        self.active_lan_iface = lan_iface
+        self.active_wan_iface = wan_iface
         self.hotspot_active = True
         return self.get_service_status(settings)
 
     def stop_hotspot(self, settings: Dict[str, Any]) -> Dict[str, Any]:
         mock = bool(settings.get("mock_network", True))
-        lan_iface = settings.get("lan_iface", "wlp82s0")
-        wan_iface = settings.get("wan_iface", "enx3c18a0d3d673")
+        lan_iface = self.active_lan_iface or settings.get("lan_iface", "wlp82s0")
+        wan_iface = self.active_wan_iface or settings.get("wan_iface", "enx3c18a0d3d673")
 
         self._run(["sudo", "/usr/bin/pkill", "-f", DNSMASQ_CONF_PATH], mock=mock)
         self._run(["sudo", "/usr/bin/pkill", "-f", HOSTAPD_CONF_PATH], mock=mock)
@@ -185,6 +278,8 @@ rsn_pairwise=CCMP
         if not mock:
             subprocess.run(["sudo", "/usr/sbin/tc", "qdisc", "del", "dev", lan_iface, "root"], capture_output=True)
 
+        self.active_lan_iface = None
+        self.active_wan_iface = None
         self.hotspot_active = False
         return self.get_service_status(settings)
 
@@ -290,13 +385,15 @@ rsn_pairwise=CCMP
         mock = bool(settings.get("mock_network", True))
         mode = settings.get("mode", "Mode A")
 
+        uses_ap = self._uses_hostapd(mode)
+
         if mock:
             return {
                 "hotspot_active": self.hotspot_active,
                 "mock_network": True,
                 "mode": mode,
                 "dnsmasq": "running (mock)" if self.hotspot_active else "stopped",
-                "hostapd": ("disabled (external AP)" if mode != "Mode A" else ("running (mock)" if self.hotspot_active else "stopped")),
+                "hostapd": ("disabled (external AP)" if not uses_ap else ("running (mock)" if self.hotspot_active else "stopped")),
                 "nat": "active (mock)" if self.hotspot_active else "inactive",
                 "recent_commands": self.last_command_logs[:10],
             }
@@ -305,7 +402,7 @@ rsn_pairwise=CCMP
         dns_res = subprocess.run(["pgrep", "-f", DNSMASQ_CONF_PATH], capture_output=True)
         dns_running = dns_res.returncode == 0
 
-        if mode != "Mode A":
+        if not uses_ap:
             hostapd_status = "disabled (external AP)"
         else:
             hap_res = subprocess.run(["pgrep", "-f", HOSTAPD_CONF_PATH], capture_output=True)

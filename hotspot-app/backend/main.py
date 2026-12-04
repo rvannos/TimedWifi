@@ -33,7 +33,12 @@ async def lifespan(app: FastAPI):
     session_manager.seed_demo_clients_if_empty()
     network_driver.start_hotspot(settings, session_manager.get_authorized_ips())
     session_manager.start_background_loop()
-    yield
+    try:
+        yield
+    finally:
+        if network_driver.hotspot_active:
+            logger.info("Shutting down: stopping hotspot and restoring LAN interface to NetworkManager.")
+            network_driver.stop_hotspot(get_settings())
 
 
 app = FastAPI(
@@ -232,12 +237,16 @@ async def api_admin_overview(_: bool = Depends(verify_admin)):
     service = network_driver.get_service_status(settings)
     pin_info = session_manager.get_pin_info()
     interfaces = network_driver.detect_interfaces()
+    interface_labels = network_driver.detect_interface_labels(
+        interfaces + [settings.get("wan_iface", ""), settings.get("lan_iface", "")]
+    )
     return {
         "settings": settings,
         "clients": clients,
         "service": service,
         "pin_info": pin_info,
         "interfaces": interfaces,
+        "interface_labels": interface_labels,
     }
 
 
@@ -251,7 +260,7 @@ async def api_admin_update_settings(new_settings: Dict[str, Any], _: bool = Depe
     # Apply live bandwidth rule or config updates if hotspot is active
     if network_driver.hotspot_active:
         network_driver.generate_dnsmasq_conf(updated)
-        if updated.get("mode") == "Mode A":
+        if network_driver._uses_hostapd(updated.get("mode", "Mode A")):
             network_driver.generate_hostapd_conf(updated)
         network_driver.apply_bandwidth_limit(updated)
     return {"success": True, "settings": updated}

@@ -63,9 +63,10 @@
   }
 
   const TOPOLOGY_DESCRIPTIONS = {
-    "Mode A": "Mode A (All-in-One): Laptop built-in Wi-Fi (wlan0) runs hostapd in AP mode; WAN is wired Ethernet (eth0).",
-    "Mode B": "Mode B (Wi-Fi WAN + External AP): Laptop joins venue Wi-Fi (wlan0 as WAN); USB Ethernet (eth0 as LAN) serves external AP router. hostapd is disabled.",
-    "Mode C": "Mode C (Ethernet WAN + External AP): Laptop gets WAN on built-in Ethernet (eth0); USB Ethernet (eth1 as LAN) serves external AP router.",
+    "Mode A": "Mode A (All-in-One): Laptop built-in Wi-Fi (wlp*) runs hostapd in AP mode; WAN is wired Ethernet (enx*/enp*).",
+    "Mode B": "Mode B (Wi-Fi WAN + External AP): Laptop joins venue Wi-Fi (wlp* as WAN); USB Ethernet (enx* as LAN) serves external AP router. hostapd is disabled.",
+    "Mode C": "Mode C (Ethernet WAN + External AP): Laptop gets WAN on built-in Ethernet (enp*/eth0); USB Ethernet (enx*/eth1 as LAN) serves external AP router.",
+    "Mode D": "Mode D (Dual Wi-Fi): Built-in Wi-Fi (wlp*) stays connected to venue Wi-Fi as WAN; USB Wi-Fi adapter (wlx*) runs hostapd in AP mode for guests.",
   };
 
   function apiHeaders() {
@@ -106,6 +107,9 @@
       } else if (mode === "Mode C") {
         pickOption(cfgWan, ["enx", "enp", "eth0"]);
         pickOption(cfgLan, ["eth1", "enx", "enp"]);
+      } else if (mode === "Mode D") {
+        pickOption(cfgWan, ["wlp", "wlan0"]);
+        pickOption(cfgLan, ["wlx", "wlan1"]);
       }
     }
   }
@@ -128,11 +132,14 @@
     });
   }
 
-  function populateInterfaceDropdown(selectEl, interfaces, selectedVal) {
+  function populateInterfaceDropdown(selectEl, interfaces, selectedVal, labels = {}) {
     if (!selectEl) return;
     const all = Array.from(new Set([...interfaces, selectedVal].filter(Boolean)));
     selectEl.innerHTML = all
-      .map((iface) => `<option value="${iface}" ${iface === selectedVal ? "selected" : ""}>${iface}</option>`)
+      .map((iface) => {
+        const text = labels[iface] || iface;
+        return `<option value="${iface}" ${iface === selectedVal ? "selected" : ""}>${text}</option>`;
+      })
       .join("");
   }
 
@@ -275,15 +282,16 @@
       if (logoutBtn) logoutBtn.style.display = "inline-block";
 
       const s = data.settings;
+      const ifaceLabels = data.interface_labels || {};
       if (s && document.activeElement !== cfgWan && document.activeElement !== cfgLan) {
-        populateInterfaceDropdown(cfgWan, data.interfaces || [], formInitialized ? cfgWan.value : s.wan_iface);
-        populateInterfaceDropdown(cfgLan, data.interfaces || [], formInitialized ? cfgLan.value : s.lan_iface);
+        populateInterfaceDropdown(cfgWan, data.interfaces || [], formInitialized ? cfgWan.value : s.wan_iface, ifaceLabels);
+        populateInterfaceDropdown(cfgLan, data.interfaces || [], formInitialized ? cfgLan.value : s.lan_iface, ifaceLabels);
       }
       if (!formInitialized && s) {
         formInitialized = true;
         if (cfgMode) cfgMode.value = s.mode || "Mode A";
-        populateInterfaceDropdown(cfgWan, data.interfaces || [], s.wan_iface);
-        populateInterfaceDropdown(cfgLan, data.interfaces || [], s.lan_iface);
+        populateInterfaceDropdown(cfgWan, data.interfaces || [], s.wan_iface, ifaceLabels);
+        populateInterfaceDropdown(cfgLan, data.interfaces || [], s.lan_iface, ifaceLabels);
         if (cfgMock) cfgMock.checked = Boolean(s.mock_network);
         if (cfgSchoolName) cfgSchoolName.value = s.school_name || "";
         if (cfgSsid) cfgSsid.value = s.ssid || "";
