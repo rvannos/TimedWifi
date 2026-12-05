@@ -102,6 +102,25 @@ If you use an external Wi-Fi router connected via USB Ethernet (`enx*`) in **Mod
 
 ---
 
+## Post-Event Usage Reports
+
+To check how many guests connected and authenticated after an event, run the read-only reporting script **before** starting `./run.sh` again (starting the app purges fallback-MAC client entries on startup, and `dnsmasq` eventually prunes expired leases):
+
+```bash
+# Print today's usage summary and save to hotspot-app/data/usage_<date>_<hostname>.md
+python3 hotspot-app/report_usage.py --save
+
+# Pull usage for a specific past event date
+python3 hotspot-app/report_usage.py --date 2026-12-05 --save
+
+# Show all dates currently in hotspot.db and /var/lib/misc/dnsmasq.leases
+python3 hotspot-app/report_usage.py --all
+```
+
+The script reads `hotspot-app/data/hotspot.db` in read-only mode alongside `/var/lib/misc/dnsmasq.leases` and reports total Wi-Fi DHCP connections, PIN-authenticated guests, re-authentications, and Wi-Fi-only devices.
+
+---
+
 ## Troubleshooting & Event Recovery
 
 - **Restoring Normal Laptop Wi-Fi After the Event:**
