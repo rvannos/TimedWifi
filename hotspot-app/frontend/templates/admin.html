@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>{{ settings.school_name }} — Admin &amp; Operations</title>
-  <link rel="stylesheet" href="/static/css/styles.css" />
+  <link rel="stylesheet" href="/static/css/styles.css?v=2" />
   <style>
     :root {
       --maroon-deep: {{ settings.primary_color | default('#580f1a') }};
@@ -72,6 +72,53 @@
         <button type="button" class="btn-sm danger" data-service-action="stop">⏹ Stop Hotspot</button>
         <button type="button" class="btn-sm gold" data-service-action="restart">↻ Restart Services</button>
         <button type="button" id="force-rotate-pin-btn" class="btn-sm outline">🎲 Rotate PIN Now</button>
+      </div>
+    </section>
+
+    <!-- Session Usage & PIN Auth Conversion Panel -->
+    <section class="admin-panel" id="usage-stats-panel">
+      <h2>
+        <div style="display: flex; align-items: center; gap: 0.65rem; flex-wrap: wrap;">
+          <span>Session Usage &amp; PIN Auth Conversion</span>
+          <span class="pill-badge gold" id="stats-window-label" style="text-transform: none; letter-spacing: 0;">Today</span>
+        </div>
+        <div class="btn-row">
+          <button type="button" id="download-report-btn" class="btn-sm outline">⬇ Download Report</button>
+          <button type="button" id="reset-stats-btn" class="btn-sm outline">↺ Reset Session Stats</button>
+        </div>
+      </h2>
+
+      <div class="stats-kpi-grid">
+        <div class="stat-kpi-card">
+          <div class="stat-kpi-label">Joined Wi-Fi</div>
+          <div class="stat-kpi-value" id="stat-joined-wifi">0</div>
+          <div class="stat-kpi-sub">Unique guest DHCP devices</div>
+        </div>
+        <div class="stat-kpi-card">
+          <div class="stat-kpi-label">Opened Portal</div>
+          <div class="stat-kpi-value" id="stat-opened-portal">0</div>
+          <div class="stat-kpi-sub" id="stat-portal-rate">0% of Wi-Fi</div>
+        </div>
+        <div class="stat-kpi-card">
+          <div class="stat-kpi-label">PIN Authenticated</div>
+          <div class="stat-kpi-value" id="stat-authenticated" style="color: var(--gold-primary);">0</div>
+          <div class="stat-kpi-sub" id="stat-auth-rate">0% auth rate</div>
+        </div>
+        <div class="stat-kpi-card">
+          <div class="stat-kpi-label">Active Now</div>
+          <div class="stat-kpi-value" id="stat-active-now" style="color: #7ef7ae;">0</div>
+          <div class="stat-kpi-sub" id="stat-whitelisted">0 whitelisted</div>
+        </div>
+        <div class="stat-kpi-card">
+          <div class="stat-kpi-label">Wi-Fi Only (No Auth)</div>
+          <div class="stat-kpi-value" id="stat-wifi-only">0</div>
+          <div class="stat-kpi-sub">Connected, no PIN yet</div>
+        </div>
+        <div class="stat-kpi-card">
+          <div class="stat-kpi-label">Re-Auths / Failed PINs</div>
+          <div class="stat-kpi-value" id="stat-reauths-failed">0 / 0</div>
+          <div class="stat-kpi-sub" id="stat-total-grants">0 total sessions</div>
+        </div>
       </div>
     </section>
 
@@ -270,6 +317,6 @@
     </section>
   </main>
 
-  <script src="/static/js/admin.js?v=2"></script>
+  <script src="/static/js/admin.js?v=3"></script>
 </body>
 </html>

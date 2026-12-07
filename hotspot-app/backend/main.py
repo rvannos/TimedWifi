@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Dict, Any, Optional
 
 from fastapi import FastAPI, Request, HTTPException, Header, Depends
-from fastapi.responses import HTMLResponse, RedirectResponse, Response, JSONResponse
+from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse, Response, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
@@ -72,11 +72,48 @@ def verify_admin(request: Request, x_admin_password: Optional[str] = Header(defa
     return True
 
 
+def _portal_redirect_url(settings: Dict[str, Any]) -> str:
+    gw_ip = settings.get("gateway_ip", "192.168.4.1")
+    return f"http://{gw_ip}:8000/portal"
+
+
+def _is_local_controller_host(request: Request, gw_ip: str) -> bool:
+    raw_host = (request.headers.get("host") or "").strip().lower()
+    if not raw_host:
+        return True
+    if raw_host.startswith("["):
+        hostname = raw_host[1:].split("]", 1)[0]
+    else:
+        hostname = raw_host.split(":", 1)[0]
+    return hostname in ("localhost", "127.0.0.1", "::1", gw_ip.lower(), "testserver")
+
+
 # ---------------------------------------------------------
 # HTML Page Routes
 # ---------------------------------------------------------
 
 @app.get("/", response_class=HTMLResponse)
+async def root_page(request: Request):
+    settings = get_settings()
+    gw_ip = settings.get("gateway_ip", "192.168.4.1")
+    if not _is_local_controller_host(request, gw_ip):
+        client_ip = get_client_ip(request)
+        status = session_manager.get_client_status(client_ip)
+        if status.get("authenticated"):
+            return HTMLResponse("<HTML><HEAD><TITLE>Success</TITLE></HEAD><BODY>Success</BODY></HTML>")
+        return RedirectResponse(
+            url=_portal_redirect_url(settings),
+            status_code=302,
+            headers={"Cache-Control": "no-store"},
+        )
+    pin_info = session_manager.get_pin_info()
+    return templates.TemplateResponse(
+        request,
+        "display.html",
+        {"settings": settings, "pin_info": pin_info},
+    )
+
+
 @app.get("/display", response_class=HTMLResponse)
 async def display_page(request: Request):
     settings = get_settings()
@@ -92,6 +129,7 @@ async def display_page(request: Request):
 async def portal_page(request: Request):
     settings = get_settings()
     client_ip = get_client_ip(request)
+    session_manager.record_portal_visit(client_ip)
     client_status = session_manager.get_client_status(client_ip)
     return templates.TemplateResponse(
         request,
@@ -114,7 +152,26 @@ async def admin_page(request: Request):
     )
 
 
-# OS Captive Portal Detection Endpoints (iOS, Android, Windows, macOS)
+# RFC 8908 Captive Portal API Endpoint
+@app.get("/api/captive-portal")
+async def api_captive_portal(request: Request):
+    settings = get_settings()
+    client_ip = get_client_ip(request)
+    status = session_manager.get_client_status(client_ip)
+    headers = {"Cache-Control": "private, no-store"}
+    if status.get("authenticated"):
+        payload: Dict[str, Any] = {"captive": False}
+        if not status.get("always_on"):
+            payload["seconds-remaining"] = int(status.get("remaining_seconds", 0))
+        return JSONResponse(content=payload, media_type="application/captive+json", headers=headers)
+    return JSONResponse(
+        content={"captive": True, "user-portal-url": _portal_redirect_url(settings)},
+        media_type="application/captive+json",
+        headers=headers,
+    )
+
+
+# OS Captive Portal Detection Endpoints (iOS, Android, Windows, macOS, Firefox, Kindle)
 @app.get("/generate_204")
 @app.get("/gen_204")
 @app.get("/hotspot-detect.html")
@@ -122,14 +179,32 @@ async def admin_page(request: Request):
 @app.get("/ncsi.txt")
 @app.get("/connecttest.txt")
 @app.get("/redirect")
+@app.get("/canonical.html")
+@app.get("/success.txt")
+@app.get("/mobile/status.php")
+@app.get("/chat")
+@app.get("/check_network_status.txt")
+@app.get("/kindle-wifi/wifistub.html")
 async def captive_portal_probe(request: Request):
+    settings = get_settings()
     client_ip = get_client_ip(request)
     status = session_manager.get_client_status(client_ip)
+    path = request.url.path
     if status.get("authenticated"):
-        if "204" in request.url.path:
+        if "204" in path:
             return Response(status_code=204)
+        if path == "/ncsi.txt":
+            return PlainTextResponse("Microsoft NCSI")
+        if path == "/connecttest.txt":
+            return PlainTextResponse("Microsoft Connect Test")
+        if path == "/success.txt":
+            return PlainTextResponse("success\n")
         return HTMLResponse("<HTML><HEAD><TITLE>Success</TITLE></HEAD><BODY>Success</BODY></HTML>")
-    return RedirectResponse(url="/portal", status_code=302)
+    return RedirectResponse(
+        url=_portal_redirect_url(settings),
+        status_code=302,
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 # ---------------------------------------------------------
@@ -245,9 +320,26 @@ async def api_admin_overview(_: bool = Depends(verify_admin)):
         "clients": clients,
         "service": service,
         "pin_info": pin_info,
+        "usage_stats": session_manager.get_usage_stats(),
         "interfaces": interfaces,
         "interface_labels": interface_labels,
     }
+
+
+@app.post("/api/admin/stats/reset")
+async def api_admin_reset_stats(_: bool = Depends(verify_admin)):
+    stats = session_manager.reset_usage_stats()
+    return {"success": True, "usage_stats": stats}
+
+
+@app.get("/api/admin/stats/report")
+async def api_admin_stats_report(_: bool = Depends(verify_admin)):
+    report_md = session_manager.build_session_markdown_report()
+    return Response(
+        content=report_md,
+        media_type="text/markdown; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="usage_session.md"'},
+    )
 
 
 @app.post("/api/admin/settings")
@@ -314,3 +406,15 @@ async def api_admin_service_control(payload: ServiceControlRequest, _: bool = De
     else:
         raise HTTPException(status_code=400, detail="Unknown service action")
     return {"success": True, "service": status}
+
+
+@app.get("/{full_path:path}")
+async def captive_portal_catchall(full_path: str):
+    if full_path.startswith(("api/", "static/")) or full_path in ("api", "static"):
+        raise HTTPException(status_code=404, detail="Not Found")
+    settings = get_settings()
+    return RedirectResponse(
+        url=_portal_redirect_url(settings),
+        status_code=302,
+        headers={"Cache-Control": "no-store"},
+    )

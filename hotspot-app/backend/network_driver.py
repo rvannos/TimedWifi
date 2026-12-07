@@ -160,10 +160,13 @@ listen-address={gw_ip}
 dhcp-range={dhcp_start},{dhcp_end},255.255.255.0,12h
 dhcp-option=3,{gw_ip}
 dhcp-option=6,{gw_ip}
-dhcp-option=114,http://{gw_ip}:8000/portal
+dhcp-option=114,http://{gw_ip}:8000/api/captive-portal
 dhcp-leasefile={DNSMASQ_LEASES_PATH}
 server=8.8.8.8
 server=1.1.1.1
+address=/mask.icloud.com/
+address=/mask-h2.icloud.com/
+address=/use-application-dns.net/
 log-queries
 log-dhcp
 """
@@ -293,7 +296,9 @@ rsn_pairwise=CCMP
         self._run(["sudo", "/sbin/iptables", "-F", "FORWARD"], mock=mock)
         self._run(["sudo", "/sbin/iptables", "-t", "nat", "-F", "PREROUTING"], mock=mock)
 
-        # NAT Masquerade on WAN
+        # NAT Masquerade on WAN (remove any stale duplicate rule first)
+        if not mock:
+            self._run(["sudo", "/sbin/iptables", "-t", "nat", "-D", "POSTROUTING", "-o", wan_iface, "-j", "MASQUERADE"], mock=False, log=False)
         self._run(["sudo", "/sbin/iptables", "-t", "nat", "-A", "POSTROUTING", "-o", wan_iface, "-j", "MASQUERADE"], mock=mock)
 
         # Allow established/related back to clients
@@ -301,6 +306,10 @@ rsn_pairwise=CCMP
         # Allow DNS queries
         self._run(["sudo", "/sbin/iptables", "-A", "FORWARD", "-i", lan_iface, "-p", "udp", "--dport", "53", "-j", "ACCEPT"], mock=mock)
         self._run(["sudo", "/sbin/iptables", "-A", "FORWARD", "-i", lan_iface, "-p", "tcp", "--dport", "53", "-j", "ACCEPT"], mock=mock)
+        # Fast-fail HTTPS, QUIC, and DNS-over-TLS so mobile devices trigger captive portal immediately
+        self._run(["sudo", "/sbin/iptables", "-A", "FORWARD", "-i", lan_iface, "-p", "tcp", "--dport", "443", "-j", "REJECT", "--reject-with", "tcp-reset"], mock=mock)
+        self._run(["sudo", "/sbin/iptables", "-A", "FORWARD", "-i", lan_iface, "-p", "udp", "--dport", "443", "-j", "REJECT", "--reject-with", "icmp-port-unreachable"], mock=mock)
+        self._run(["sudo", "/sbin/iptables", "-A", "FORWARD", "-i", lan_iface, "-p", "tcp", "--dport", "853", "-j", "REJECT", "--reject-with", "tcp-reset"], mock=mock)
         # Default drop unauthenticated forwarding from LAN
         self._run(["sudo", "/sbin/iptables", "-A", "FORWARD", "-i", lan_iface, "-j", "DROP"], mock=mock)
 

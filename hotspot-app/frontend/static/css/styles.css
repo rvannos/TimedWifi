@@ -558,6 +558,57 @@ a {
   cursor: pointer;
 }
 
+/* Session Usage KPI Grid */
+.stats-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+  gap: 0.9rem;
+}
+
+.stat-kpi-card {
+  background: color-mix(in srgb, var(--maroon-dark) 78%, transparent);
+  border: 1px solid var(--maroon-border);
+  border-radius: var(--radius-md);
+  padding: 0.95rem 1.05rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.stat-kpi-label {
+  font-size: 0.76rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.8px;
+  color: var(--text-muted);
+}
+
+.stat-kpi-value {
+  font-size: 1.85rem;
+  font-weight: 900;
+  line-height: 1.15;
+  color: var(--cream-white);
+  font-variant-numeric: tabular-nums;
+}
+
+.stat-kpi-sub {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.stat-kpi-sub.rate-good {
+  color: #7ef7ae;
+}
+
+.stat-kpi-sub.rate-warn {
+  color: var(--gold-primary);
+}
+
+.stat-kpi-sub.rate-bad {
+  color: #ff9e9e;
+}
+
 @media (max-width: 1024px) {
   .display-container {
     grid-template-columns: 1fr;

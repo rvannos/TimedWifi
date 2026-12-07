@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Read-only usage report for TimedWifi (hotspot.db + dnsmasq.leases).
 
-Run this BEFORE starting ./run.sh on a laptop after an event, since
-session_manager.purge_mock_clients() may purge synthetic fallback MAC rows
-on startup.
+Run this after an event before dnsmasq rotates or prunes /var/lib/misc/dnsmasq.leases.
+Live fallback MAC entries are preserved on startup; only explicitly flagged mock rows
+are purged when Dry-Run Mock Mode is disabled.
 
 Examples:
     python3 hotspot-app/report_usage.py
@@ -58,19 +58,55 @@ def read_leases(leases_path: Path, lease_hours: int, tz: datetime.tzinfo) -> Dic
 
 
 def read_db_clients(db_path: Path, tz: datetime.tzinfo) -> List[Dict[str, Any]]:
+    clients, _, _ = read_db_details(db_path, tz)
+    return clients
+
+
+def read_db_details(
+    db_path: Path, tz: datetime.tzinfo
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], Dict[str, bool]]:
+    schema_flags = {"has_portal_opened_at": False, "has_auth_events": False}
     if not db_path.exists():
-        return []
+        return [], [], schema_flags
     uri = f"file:{db_path.resolve()}?mode=ro"
     conn = sqlite3.connect(uri, uri=True)
     conn.row_factory = sqlite3.Row
     try:
+        cols = {r["name"] for r in conn.execute("PRAGMA table_info(clients)").fetchall()}
+        has_portal_opened = "portal_opened_at" in cols
+        has_is_mock = "is_mock" in cols
+        schema_flags["has_portal_opened_at"] = has_portal_opened
+
+        select_cols = "ip, mac, hostname, first_seen, session_start, session_expires, status, always_on"
+        if has_portal_opened:
+            select_cols += ", portal_opened_at"
+        where_clause = "WHERE COALESCE(is_mock, 0) = 0" if has_is_mock else ""
         rows = conn.execute(
-            """
-            SELECT ip, mac, hostname, first_seen, session_start, session_expires, status, always_on
+            f"""
+            SELECT {select_cols}
             FROM clients
+            {where_clause}
             ORDER BY first_seen ASC
             """
         ).fetchall()
+
+        has_auth_events = (
+            conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='auth_events'"
+            ).fetchone()
+            is not None
+        )
+        schema_flags["has_auth_events"] = has_auth_events
+        event_rows: List[Any] = []
+        if has_auth_events:
+            event_rows = conn.execute(
+                """
+                SELECT timestamp, client_ip, success, reason, is_mock
+                FROM auth_events
+                WHERE COALESCE(is_mock, 0) = 0
+                ORDER BY timestamp ASC
+                """
+            ).fetchall()
     finally:
         conn.close()
 
@@ -79,6 +115,7 @@ def read_db_clients(db_path: Path, tz: datetime.tzinfo) -> List[Dict[str, Any]]:
         fs = r["first_seen"] or 0.0
         ss = r["session_start"] or 0.0
         se = r["session_expires"] or 0.0
+        po = (r["portal_opened_at"] or 0.0) if has_portal_opened else 0.0
         clients.append(
             {
                 "ip": r["ip"],
@@ -86,6 +123,8 @@ def read_db_clients(db_path: Path, tz: datetime.tzinfo) -> List[Dict[str, Any]]:
                 "hostname": r["hostname"] or "",
                 "first_seen": fs,
                 "first_seen_dt": datetime.datetime.fromtimestamp(fs, tz) if fs > 0 else None,
+                "portal_opened_at": po,
+                "portal_opened_at_dt": datetime.datetime.fromtimestamp(po, tz) if po > 0 else None,
                 "session_start": ss,
                 "session_start_dt": datetime.datetime.fromtimestamp(ss, tz) if ss > 0 else None,
                 "session_expires": se,
@@ -94,7 +133,20 @@ def read_db_clients(db_path: Path, tz: datetime.tzinfo) -> List[Dict[str, Any]]:
                 "always_on": bool(r["always_on"]),
             }
         )
-    return clients
+
+    events: List[Dict[str, Any]] = []
+    for er in event_rows:
+        ts = er["timestamp"] or 0.0
+        events.append(
+            {
+                "timestamp": ts,
+                "timestamp_dt": datetime.datetime.fromtimestamp(ts, tz) if ts > 0 else None,
+                "client_ip": er["client_ip"],
+                "success": bool(er["success"]),
+                "reason": er["reason"] or "",
+            }
+        )
+    return clients, events, schema_flags
 
 
 def fmt_dt(dt: Optional[datetime.datetime], include_date: bool = False) -> str:
@@ -114,7 +166,7 @@ def build_report(
     host = socket.gethostname()
 
     leases = read_leases(leases_path, lease_hours, tz)
-    clients = read_db_clients(db_path, tz)
+    clients, events, schema_flags = read_db_details(db_path, tz)
 
     if target_date is not None:
         filtered_leases = {
@@ -127,12 +179,17 @@ def build_report(
             for c in clients
             if (c["first_seen_dt"] and c["first_seen_dt"].date() == target_date)
             or (c["session_start_dt"] and c["session_start_dt"].date() == target_date)
+            or (c["portal_opened_at_dt"] and c["portal_opened_at_dt"].date() == target_date)
+        ]
+        filtered_events = [
+            e for e in events if e["timestamp_dt"] and e["timestamp_dt"].date() == target_date
         ]
         scope_label = target_date.isoformat()
         include_date = False
     else:
         filtered_leases = leases
         filtered_clients = clients
+        filtered_events = events
         scope_label = "All Dates"
         include_date = True
 
@@ -157,6 +214,11 @@ def build_report(
     ]
 
     unique_lease_macs = {info["mac"] for info in filtered_leases.values()}
+    auth_rate_pct = (
+        round((len(auth_clients) / len(unique_lease_macs)) * 100, 1)
+        if unique_lease_macs
+        else 0.0
+    )
 
     lines: List[str] = []
     lines.append(f"# TimedWifi Usage Report — {scope_label}")
@@ -169,11 +231,26 @@ def build_report(
     lines.append("## Summary")
     lines.append("")
     lines.append(f"- **Unique devices with DHCP leases (joined Wi-Fi):** {len(unique_lease_macs)}")
+    if schema_flags["has_portal_opened_at"]:
+        opened_portal_count = sum(
+            1
+            for c in filtered_clients
+            if (
+                c["portal_opened_at_dt"] is not None
+                and (target_date is None or c["portal_opened_at_dt"].date() == target_date)
+            )
+            or c in auth_clients
+        )
+        lines.append(f"- **Opened captive portal:** {opened_portal_count}")
     lines.append(f"- **Unique devices authenticated via PIN portal:** {len(auth_clients)}")
+    lines.append(f"- **PIN Auth Rate:** {auth_rate_pct}% ({len(auth_clients)} / {len(unique_lease_macs)} Wi-Fi devices)")
     lines.append(f"  - Currently active: {len(active_clients)}")
     lines.append(f"  - Expired: {sum(1 for c in auth_clients if c['status'] == 'expired')}")
     lines.append(f"  - Whitelisted / Always-On: {len(whitelisted_clients)}")
     lines.append(f"  - Re-authenticated for an additional session: {len(reauth_clients)}")
+    if schema_flags["has_auth_events"]:
+        failed_attempts = sum(1 for e in filtered_events if not e["success"])
+        lines.append(f"  - Failed PIN attempts: {failed_attempts}")
     lines.append(f"- **Joined Wi-Fi without authenticating via portal:** {len(lease_only)}")
 
     if filtered_leases:

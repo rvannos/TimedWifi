@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>{{ settings.school_name }} — Connect to Pay</title>
-  <link rel="stylesheet" href="/static/css/styles.css" />
+  <link rel="stylesheet" href="/static/css/styles.css?v=2" />
   <style>
     :root {
       --maroon-deep: {{ settings.primary_color | default('#580f1a') }};
@@ -29,11 +29,13 @@
 
         <form id="portal-auth-form" autocomplete="off">
           <input
-            type="text"
+            type="tel"
             id="pin-input"
             class="portal-pin-input"
             inputmode="numeric"
-            pattern="[0-9]{4}"
+            pattern="[0-9]*"
+            autocomplete="one-time-code"
+            enterkeyhint="go"
             maxlength="4"
             placeholder="••••"
             autofocus
@@ -86,6 +88,6 @@
   <script>
     window.INITIAL_CLIENT_STATUS = {{ client_status | tojson }};
   </script>
-  <script src="/static/js/portal.js"></script>
+  <script src="/static/js/portal.js?v=2"></script>
 </body>
 </html>

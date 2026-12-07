@@ -267,6 +267,45 @@
     }
   }
 
+  function renderUsageStats(stats) {
+    if (!stats) return;
+    const windowEl = document.getElementById("stats-window-label");
+    const joinedEl = document.getElementById("stat-joined-wifi");
+    const openedEl = document.getElementById("stat-opened-portal");
+    const portalRateEl = document.getElementById("stat-portal-rate");
+    const authEl = document.getElementById("stat-authenticated");
+    const authRateEl = document.getElementById("stat-auth-rate");
+    const activeEl = document.getElementById("stat-active-now");
+    const whitelistedEl = document.getElementById("stat-whitelisted");
+    const wifiOnlyEl = document.getElementById("stat-wifi-only");
+    const reauthFailedEl = document.getElementById("stat-reauths-failed");
+    const totalGrantsEl = document.getElementById("stat-total-grants");
+
+    if (windowEl) windowEl.textContent = stats.window_label || "Today";
+    if (joinedEl) joinedEl.textContent = String(stats.joined_wifi ?? 0);
+    if (openedEl) openedEl.textContent = String(stats.opened_portal ?? 0);
+    if (portalRateEl) portalRateEl.textContent = `${stats.portal_open_rate_pct ?? 0}% of Wi-Fi`;
+    if (authEl) authEl.textContent = String(stats.authenticated ?? 0);
+    if (authRateEl) {
+      const rate = Number(stats.auth_rate_pct ?? 0);
+      const conv = Number(stats.pin_conversion_pct ?? 0);
+      authRateEl.textContent = `${rate}% auth rate (${conv}% of portal)`;
+      authRateEl.className = "stat-kpi-sub";
+      if ((stats.joined_wifi ?? 0) > 0) {
+        if (rate >= 60) authRateEl.classList.add("rate-good");
+        else if (rate >= 30) authRateEl.classList.add("rate-warn");
+        else authRateEl.classList.add("rate-bad");
+      }
+    }
+    if (activeEl) activeEl.textContent = String(stats.active_now ?? 0);
+    if (whitelistedEl) whitelistedEl.textContent = `${stats.whitelisted ?? 0} whitelisted`;
+    if (wifiOnlyEl) wifiOnlyEl.textContent = String(stats.wifi_only ?? 0);
+    if (reauthFailedEl) {
+      reauthFailedEl.textContent = `${stats.reauth_clients ?? 0} / ${stats.failed_pin_attempts ?? 0}`;
+    }
+    if (totalGrantsEl) totalGrantsEl.textContent = `${stats.total_auth_grants ?? 0} total sessions`;
+  }
+
   async function fetchOverview() {
     try {
       const resp = await fetch("/api/admin/overview", { headers: apiHeaders(), cache: "no-store" });
@@ -310,6 +349,7 @@
 
       renderClientsTable(data.clients || []);
       renderServiceStatus(data.service || {}, data.pin_info || {});
+      renderUsageStats(data.usage_stats);
       return true;
     } catch (err) {
       console.error("Failed loading admin overview:", err);
@@ -421,6 +461,42 @@
   const refreshBtn = document.getElementById("refresh-clients-btn");
   if (refreshBtn) {
     refreshBtn.addEventListener("click", () => fetchOverview());
+  }
+
+  const resetStatsBtn = document.getElementById("reset-stats-btn");
+  if (resetStatsBtn) {
+    resetStatsBtn.addEventListener("click", async () => {
+      if (!confirm("Reset session usage counters to start a fresh event window? Historical database records will be preserved.")) {
+        return;
+      }
+      const resp = await fetch("/api/admin/stats/reset", {
+        method: "POST",
+        headers: apiHeaders(),
+      });
+      if (resp.ok) {
+        fetchOverview();
+      }
+    });
+  }
+
+  const downloadReportBtn = document.getElementById("download-report-btn");
+  if (downloadReportBtn) {
+    downloadReportBtn.addEventListener("click", async () => {
+      const resp = await fetch("/api/admin/stats/report", {
+        headers: apiHeaders(),
+        cache: "no-store",
+      });
+      if (!resp.ok) return;
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `usage_session_${new Date().toISOString().slice(0, 10)}.md`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    });
   }
 
   const addWhitelistBtn = document.getElementById("add-whitelist-btn");

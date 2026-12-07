@@ -10,6 +10,7 @@
 
   let remainingSeconds = (window.INITIAL_CLIENT_STATUS && window.INITIAL_CLIENT_STATUS.remaining_seconds) || 0;
   let isWhitelisted = Boolean(window.INITIAL_CLIENT_STATUS && window.INITIAL_CLIENT_STATUS.always_on);
+  let isSubmitting = false;
 
   function formatTime(sec) {
     if (isWhitelisted || sec > 90000) return "UNLIMITED";
@@ -42,64 +43,79 @@
     }
   }
 
+  function triggerCaptivePortalSuccess() {
+    // 1. Local probe endpoints (return 204 / Success now that client is authenticated)
+    fetch("/generate_204", { mode: "no-cors", cache: "no-store" }).catch(() => {});
+    fetch("/hotspot-detect.html", { mode: "no-cors", cache: "no-store" }).catch(() => {});
+    // 2. Android ConnectivityManager probe
+    fetch("http://connectivitycheck.gstatic.com/generate_204", { mode: "no-cors", cache: "no-store" }).catch(() => {});
+  }
+
+  async function submitPin() {
+    if (isSubmitting) return;
+    const pin = pinInput ? pinInput.value.trim() : "";
+    if (pin.length !== 4) {
+      if (errorBox) {
+        errorBox.textContent = "Please enter a 4-digit numeric PIN.";
+        errorBox.style.display = "block";
+      }
+      return;
+    }
+
+    isSubmitting = true;
+    if (connectBtn) {
+      connectBtn.disabled = true;
+      connectBtn.textContent = "Authorizing...";
+    }
+
+    try {
+      const resp = await fetch("/api/portal/authenticate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pin }),
+      });
+      const data = await resp.json();
+      if (!resp.ok || !data.success) {
+        if (errorBox) {
+          errorBox.textContent = data.error || "Invalid Access PIN.";
+          errorBox.style.display = "block";
+        }
+        if (pinInput) {
+          pinInput.value = "";
+          pinInput.focus();
+        }
+      } else {
+        showConnectedView(data.remaining_seconds, false);
+        triggerCaptivePortalSuccess();
+      }
+    } catch (err) {
+      if (errorBox) {
+        errorBox.textContent = "Network error communicating with hotspot controller.";
+        errorBox.style.display = "block";
+      }
+    } finally {
+      isSubmitting = false;
+      if (connectBtn) {
+        connectBtn.disabled = false;
+        connectBtn.textContent = "Connect to Pay";
+      }
+    }
+  }
+
   if (pinInput) {
     pinInput.addEventListener("input", () => {
       pinInput.value = pinInput.value.replace(/[^0-9]/g, "").slice(0, 4);
       if (errorBox) errorBox.style.display = "none";
+      if (pinInput.value.length === 4 && !isSubmitting) {
+        submitPin();
+      }
     });
-  }
-
-  function triggerCaptivePortalSuccess() {
-    // 1. Local probe endpoint (returns 204 now that client is authenticated)
-    fetch("/generate_204", { mode: "no-cors", cache: "no-store" }).catch(() => {});
-    // 2. Android ConnectivityManager probe
-    fetch("http://connectivitycheck.gstatic.com/generate_204", { mode: "no-cors", cache: "no-store" }).catch(() => {});
   }
 
   if (form) {
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
-      const pin = pinInput ? pinInput.value.trim() : "";
-      if (pin.length !== 4) {
-        if (errorBox) {
-          errorBox.textContent = "Please enter a 4-digit numeric PIN.";
-          errorBox.style.display = "block";
-        }
-        return;
-      }
-
-      if (connectBtn) {
-        connectBtn.disabled = true;
-        connectBtn.textContent = "Authorizing...";
-      }
-
-      try {
-        const resp = await fetch("/api/portal/authenticate", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ pin }),
-        });
-        const data = await resp.json();
-        if (!resp.ok || !data.success) {
-          if (errorBox) {
-            errorBox.textContent = data.error || "Invalid Access PIN.";
-            errorBox.style.display = "block";
-          }
-        } else {
-          showConnectedView(data.remaining_seconds, false);
-          triggerCaptivePortalSuccess();
-        }
-      } catch (err) {
-        if (errorBox) {
-          errorBox.textContent = "Network error communicating with hotspot controller.";
-          errorBox.style.display = "block";
-        }
-      } finally {
-        if (connectBtn) {
-          connectBtn.disabled = false;
-          connectBtn.textContent = "Connect to Pay";
-        }
-      }
+      await submitPin();
     });
   }
 

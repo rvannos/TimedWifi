@@ -28,6 +28,7 @@ DEFAULT_SETTINGS = {
     "school_name": "Event Fast-Pay Wireless",
     "primary_color": "#580f1a",
     "secondary_color": "#f2a900",
+    "stats_reset_at": 0.0,
     "mock_network": os.environ.get("MOCK_NETWORK", "true").lower() in ("true", "1", "yes"),
 }
 
@@ -50,6 +51,7 @@ class SettingsModel(BaseModel):
     school_name: str = "Event Fast-Pay Wireless"
     primary_color: str = "#580f1a"
     secondary_color: str = "#f2a900"
+    stats_reset_at: float = 0.0
     mock_network: bool = True
 
 
@@ -77,8 +79,39 @@ def init_db():
             session_start REAL,
             session_expires REAL,
             status TEXT,
-            always_on INTEGER DEFAULT 0
+            always_on INTEGER DEFAULT 0,
+            is_mock INTEGER DEFAULT 0,
+            portal_opened_at REAL DEFAULT 0,
+            auth_count INTEGER DEFAULT 0
         )
+    """)
+    # Idempotent migration for existing databases
+    existing_cols = {
+        row["name"] for row in cursor.execute("PRAGMA table_info(clients)").fetchall()
+    }
+    client_migrations = {
+        "is_mock": "INTEGER DEFAULT 0",
+        "portal_opened_at": "REAL DEFAULT 0",
+        "auth_count": "INTEGER DEFAULT 0",
+    }
+    for col_name, col_def in client_migrations.items():
+        if col_name not in existing_cols:
+            cursor.execute(f"ALTER TABLE clients ADD COLUMN {col_name} {col_def}")
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS auth_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            timestamp REAL NOT NULL,
+            client_ip TEXT NOT NULL,
+            mac TEXT DEFAULT '',
+            hostname TEXT DEFAULT '',
+            success INTEGER NOT NULL,
+            reason TEXT DEFAULT '',
+            is_mock INTEGER DEFAULT 0
+        )
+    """)
+    cursor.execute("""
+        CREATE INDEX IF NOT EXISTS idx_auth_events_ts ON auth_events(timestamp)
     """)
     # Seed default settings if not present
     for k, v in DEFAULT_SETTINGS.items():
